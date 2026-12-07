@@ -1,0 +1,54 @@
+name: BPMP KUnit
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  kunit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install kernel build and QEMU dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential flex bison libssl-dev libelf-dev bc qemu-system-x86
+      - name: Checkout pinned upstream Linux
+        run: |
+          git clone --depth 1 --branch v6.7 https://github.com/torvalds/linux.git linux
+          test "$(git -C linux rev-parse HEAD)" = 0dd3ee31125508cd67f7e7172247f05b7fd1753a
+      - name: Prepare source-derived test
+        run: |
+          mkdir -p results
+          python3 scripts/prepare_kunit.py linux | tee results/source.txt
+          git -C linux rev-parse HEAD >> results/source.txt
+          cp linux/lib/kunit/bpmp_upstream.inc results/
+      - name: Build and run KUnit under QEMU
+        run: |
+          set -o pipefail
+          cd linux
+          python3 tools/testing/kunit/kunit.py run --arch=x86_64 \
+            --qemu_args="-smp 2" --jobs=4 --timeout=180 \
+            --kunitconfig=../tests/.kunitconfig \
+            --json="$GITHUB_WORKSPACE/results/kunit.json" \
+            'bpmp-resume-case-study' 2>&1 | tee ../results/kunit-console.log
+      - name: Collect raw kernel output
+        if: always()
+        run: |
+          mkdir -p results
+          if test -f linux/.kunit/test.log; then cp linux/.kunit/test.log results/kernel.log; fi
+          if test -f linux/.kunit/.config; then cp linux/.kunit/.config results/kernel.config; fi
+      - name: Upload test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bpmp-kunit-evidence
+          path: results/
+          retention-days: 7
